@@ -312,6 +312,40 @@ FILE *fopen_scan_dir_case_insensitive(char *file_name, char *open_mode)
   return NULL;
 }
 
+static cd_track_file_struct *track_file_currently_open = NULL;
+
+static void track_file_close_handle(cd_track_file_struct *track_file)
+{
+  if(track_file->file_handle)
+  {
+    fclose(track_file->file_handle);
+    track_file->file_handle = NULL;
+  }
+  if(track_file_currently_open == track_file)
+    track_file_currently_open = NULL;
+}
+
+/* Open on demand, closing whichever other track file was open, so a
+   32-file multi-bin cue holds one fd/buffer instead of 32. */
+static s32 track_file_ensure_open(cd_track_file_struct *track_file)
+{
+  if(track_file->file_handle)
+    return 0;
+  if(track_file_currently_open &&
+   track_file_currently_open != track_file)
+    track_file_close_handle(track_file_currently_open);
+  track_file->file_handle = fopen(track_file->file_name, "rb");
+  if(track_file->file_handle == NULL)
+    track_file->file_handle =
+     fopen_scan_dir_case_insensitive(track_file->file_name, "rb");
+  if(track_file->file_handle == NULL)
+    return -1;
+  track_file_currently_open = track_file;
+  /* Force next seek to actually fseek the fresh handle. */
+  track_file->current_offset = 0xFFFFFFFF;
+  return 0;
+}
+
 s32 track_file_open(cd_track_file_struct *track_file, char *file_name,
  track_file_type_enum type)
 {
@@ -319,76 +353,65 @@ s32 track_file_open(cd_track_file_struct *track_file, char *file_name,
     return -1;
 
   track_file->type = type;
-  track_file->file_handle = fopen(file_name, "rb");
+  track_file->file_handle = NULL;
   track_file->current_offset = 0;
-
-  if(track_file->file_handle == NULL)
+  track_file->file_size = 0;
+  /* Store an absolute path: load_bin_cue chdirs back after parsing,
+     so a relative name would not reopen later. */
+  if(file_name[0] == '/')
   {
-    // The file wasn't opened, but maybe something with the same case
-    // can be. Try that.
-    track_file->file_handle =
-     fopen_scan_dir_case_insensitive(file_name, "rb");
-    if(track_file->file_handle == NULL)
+    strncpy(track_file->file_name, file_name,
+     sizeof(track_file->file_name) - 1);
+  }
+  else
+  {
+    char cwd[512];
+    if(getcwd(cwd, sizeof(cwd)))
+      snprintf(track_file->file_name, sizeof(track_file->file_name),
+       "%s/%s", cwd, file_name);
+    else
+      strncpy(track_file->file_name, file_name,
+       sizeof(track_file->file_name) - 1);
+  }
+  track_file->file_name[sizeof(track_file->file_name) - 1] = 0;
+
+  /* Verify + measure once, then close: lazy reopen on first read. */
+  if(track_file_ensure_open(track_file) == -1)
+    return -1;
+
+  if(type == TRACK_FILE_TYPE_WAVE)
+  {
+    track_file->ext_info.wav_info = wav_open(track_file->file_handle);
+    if(track_file->ext_info.wav_info == NULL)
+    {
+      track_file_close_handle(track_file);
+      track_file->type = TRACK_FILE_TYPE_NULL;
       return -1;
+    }
+    track_file->file_size =
+     wav_size(track_file->file_handle, track_file->ext_info.wav_info);
   }
-
-  switch(type)
+  else
   {
-    case TRACK_FILE_TYPE_BINARY:
-    case TRACK_FILE_TYPE_NULL:
-      break;
-
-    case TRACK_FILE_TYPE_WAVE:
-      track_file->ext_info.wav_info = wav_open(track_file->file_handle);
-      if(track_file->ext_info.wav_info == NULL)
-      {
-        fclose(track_file->file_handle);
-        track_file->type = TRACK_FILE_TYPE_NULL;
-      }
-      break;
-
-#ifdef OGG_SUPPORT
-    case TRACK_FILE_TYPE_OGG:
-      track_file->ext_info.ov_file = malloc(sizeof(OggVorbis_File));
-      if(ov_open(track_file->file_handle, track_file->ext_info.ov_file,
-       NULL, 0) != 0)
-      {
-        fclose(track_file->file_handle);
-        return -1;
-      }
-      break;
-#endif
+    fseek(track_file->file_handle, 0, SEEK_END);
+    track_file->file_size = ftell(track_file->file_handle);
   }
+  track_file_close_handle(track_file);
   return 0;
 }
 
 void track_file_close(cd_track_file_struct *track_file)
 {
-  switch(track_file->type)
-  {
-    case TRACK_FILE_TYPE_BINARY:
-      fclose(track_file->file_handle);
-      break;
-
-    case TRACK_FILE_TYPE_WAVE:
-      free(track_file->ext_info.wav_info);
-      fclose(track_file->file_handle);
-      break;
-
-    case TRACK_FILE_TYPE_NULL:
-      break;
-
-#ifdef OGG_SUPPORT
-    case TRACK_FILE_TYPE_OGG:
-      ov_clear(track_file->ext_info.ov_file);
-      free(track_file->ext_info.ov_file);
-      break;
-#endif
-  }
+  track_file_close_handle(track_file);
+  if(track_file->type == TRACK_FILE_TYPE_WAVE)
+    free(track_file->ext_info.wav_info);
+  track_file->type = TRACK_FILE_TYPE_NULL;
 }
 
 void track_file_seek(cd_track_file_struct *track_file, u32 offset)
 {
+  if(track_file_ensure_open(track_file) == -1)
+    return;
   if(track_file->current_offset != offset)
   {
     track_file->current_offset = offset;
@@ -397,20 +420,12 @@ void track_file_seek(cd_track_file_struct *track_file, u32 offset)
       case TRACK_FILE_TYPE_BINARY:
         fseek(track_file->file_handle, offset, SEEK_SET);
         break;
-
       case TRACK_FILE_TYPE_WAVE:
         wav_seek(track_file->file_handle, track_file->ext_info.wav_info,
          offset);
         break;
-
-      case TRACK_FILE_TYPE_NULL:
+      default:
         break;
-
-#ifdef OGG_SUPPORT
-      case TRACK_FILE_TYPE_OGG:
-        ov_pcm_seek(track_file->ext_info.ov_file, offset / 4);
-        break;
-#endif
     }
   }
 }
@@ -418,79 +433,31 @@ void track_file_seek(cd_track_file_struct *track_file, u32 offset)
 void track_file_read(cd_track_file_struct *track_file, u8 *buffer,
  u32 length)
 {
+  if(track_file_ensure_open(track_file) == -1)
+  {
+    memset(buffer, 0, length);
+    return;
+  }
   switch(track_file->type)
   {
     case TRACK_FILE_TYPE_BINARY:
-      fread(buffer, length, 1, track_file->file_handle);
+      if(fread(buffer, length, 1, track_file->file_handle) != 1)
+        memset(buffer, 0, length);
       break;
-
     case TRACK_FILE_TYPE_WAVE:
-      // This only works with length 2352 right now.
       wav_decode_sector(track_file->file_handle,
        track_file->ext_info.wav_info, (s16 *)buffer);
       break;
-
-    case TRACK_FILE_TYPE_NULL:
+    default:
       memset(buffer, 0, length);
       break;
-
-#ifdef OGG_SUPPORT
-    case TRACK_FILE_TYPE_OGG:
-    {
-      int read_section;
-      u32 read_count = length;
-      s32 bytes_read;
-      u8 *buffer_pos = buffer;
-
-      while(read_count)
-      {
-#ifdef OGG_TREMOR
-        bytes_read = ov_read(track_file->ext_info.ov_file, (char *)buffer_pos,
-         read_count, &read_section);
-#else
-        bytes_read = ov_read(track_file->ext_info.ov_file, (char *)buffer_pos,
-         read_count, 0, 2, 1, &read_section);
-#endif
-        if(bytes_read <= 0)
-        {
-          memset(buffer, 0, read_count);
-          break;
-        }
-        buffer_pos += bytes_read;
-        read_count -= bytes_read;
-      }
-      break;
-    }
-#endif
   }
   track_file->current_offset += length;
 }
 
 u32 track_file_size(cd_track_file_struct *track_file)
 {
-  u32 track_size;
-
-  switch(track_file->type)
-  {
-    case TRACK_FILE_TYPE_BINARY:
-      fseek(track_file->file_handle, 0, SEEK_END);
-      track_size = ftell(track_file->file_handle);
-      fseek(track_file->file_handle, 0, SEEK_SET);
-      return track_size;
-
-    case TRACK_FILE_TYPE_WAVE:
-      return wav_size(track_file->file_handle, track_file->ext_info.wav_info);
-
-    case TRACK_FILE_TYPE_NULL:
-      return 0;
-
-#ifdef OGG_SUPPORT
-    case TRACK_FILE_TYPE_OGG:
-      return ov_pcm_total(track_file->ext_info.ov_file, -1) * 4;
-#endif
-  }
-
-  return 0;
+  return track_file->file_size;
 }
 
 void close_bin_cue()
@@ -520,7 +487,6 @@ s32 load_bin_cue(char *cue_file_name)
     char cue_file_dir[MAX_PATH];
 
     s32 current_physical_track_number = -1;
-    u32 current_physical_offset;
     u32 current_pregap = 0;
     u32 num_files = 0;
     u32 current_file;
@@ -609,13 +575,14 @@ s32 load_bin_cue(char *cue_file_name)
             track_file_type = TRACK_FILE_TYPE_OGG;
 #endif
 
+          if(num_files >= 100)
+            goto bin_cue_load_error;
           if(track_file_open(cd_bin.track_files + num_files, track_file_name,
            track_file_type) == -1)
           {
             goto bin_cue_load_error;
           }
 
-          current_physical_offset = 0;
           num_files++;
           break;
         }
@@ -628,6 +595,9 @@ s32 load_bin_cue(char *cue_file_name)
 
           sscanf(line_buffer_ptr, "TRACK %d %s", &new_track_number,
            track_type);
+          if(new_track_number < 1 || new_track_number > 99 ||
+           current_physical_track_number + 1 >= 100)
+            goto bin_cue_load_error;
 
           current_physical_track_number++;
           current_physical_track =
@@ -720,16 +690,20 @@ s32 load_bin_cue(char *cue_file_name)
 
     for(current_file = 0; current_file < num_files; current_file++)
     {
-      current_physical_offset = 0;
+      u32 file_sector_offset;
+
       while(next_physical_track->file_number == current_file)
       {
+        // INDEX 01 times are relative to the start of the file.  A
+        // pregap stored in the file (INDEX 00 .. INDEX 01) therefore
+        // has to be skipped in the file as well as counted in the
+        // disc sector offset; multi-bin cues put that pregap at the
+        // start of each track file.
+        file_sector_offset = current_physical_track->sector_offset;
         current_physical_track->sector_count =
-         next_physical_track->sector_offset -
-         current_physical_track->sector_offset;
-
-        current_physical_track->physical_offset = current_physical_offset;
-        current_physical_offset += (current_physical_track->sector_count *
-         current_physical_track->sector_size);
+         next_physical_track->sector_offset - file_sector_offset;
+        current_physical_track->physical_offset =
+         file_sector_offset * current_physical_track->sector_size;
 
         current_physical_track->sector_offset +=
          current_physical_track->pregap_offset + global_sector_offset;
@@ -743,20 +717,44 @@ s32 load_bin_cue(char *cue_file_name)
       // Transition to the next file - get the file size
       track_size = track_file_size(cd_bin.track_files + current_file);
 
-      // Set the last track data
-      current_physical_track->physical_offset = current_physical_offset;
+      // Set the last track data, skipping any in-file pregap before
+      // INDEX 01 so the first sector read is track data, not pregap.
+      file_sector_offset = current_physical_track->sector_offset;
+      current_physical_track->physical_offset =
+       file_sector_offset * current_physical_track->sector_size;
       current_physical_track->sector_offset +=
        current_physical_track->pregap_offset + global_sector_offset;
-      current_physical_track->sector_count =
-       (track_size - current_physical_offset) /
-       current_physical_track->sector_size;
+      if(track_size > current_physical_track->physical_offset)
+      {
+        current_physical_track->sector_count =
+         (track_size - current_physical_track->physical_offset) /
+         current_physical_track->sector_size;
+      }
+      else
+      {
+        current_physical_track->sector_count = 0;
+      }
 
-      global_sector_offset += current_physical_track->sector_count;
+      // Disc sectors consumed by this file, including its in-file
+      // pregap.  pregap_offset (PREGAP directives) is cumulative and
+      // is added again for the next file's tracks, so it is not
+      // included here.
+      global_sector_offset +=
+       file_sector_offset + current_physical_track->sector_count;
 
       cd_bin.num_sectors += current_physical_track->sector_count;
 
       current_physical_track++;
       next_physical_track++;
+    }
+
+    // Total disc sectors including pregaps, for the TOC lead-out.
+    if(cd_bin.num_physical_tracks > 0)
+    {
+      cd_track_struct *last_track =
+       cd_bin.physical_tracks + cd_bin.num_physical_tracks - 1;
+      cd_bin.num_sectors =
+       last_track->sector_offset + last_track->sector_count;
     }
 
     printf("finished loading cue file %s\n", cue_file_name);

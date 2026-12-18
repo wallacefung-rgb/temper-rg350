@@ -43,6 +43,11 @@ typedef struct
 {
   track_file_type_enum type;
   FILE *file_handle;
+  /* Lazy open (RG350): multi-bin cues used to keep every track file
+     open at once (32+ FILEs/buffers/fds for Rainbow Islands).
+     Only the track currently being read stays open now. */
+  char file_name[512];
+  u32 file_size;
 
   u32 current_offset;
   union

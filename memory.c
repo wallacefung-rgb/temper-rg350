@@ -1,4 +1,5 @@
 #include "common.h"
+#include <zlib.h>
 
 #ifdef ARM_ARCH
 memory_struct memory __attribute__ ((aligned(8192)));
@@ -1354,18 +1355,185 @@ void get_bram_path(char *path)
   }
 }
 
+
+/* --- ZIP HuCard support (RG350 build) ---
+   Parses the central directory, picks a .pce/.sgx entry (preferring a
+   basename match with the zip file), inflates stored/deflate entries
+   into memory.hucard_rom. Returns uncompressed size or -1. */
+static u32 zip_read16(const u8 *p) { return p[0] | (p[1] << 8); }
+static u32 zip_read32(const u8 *p)
+{
+  return p[0] | (p[1] << 8) | (p[2] << 16) | ((u32)p[3] << 24);
+}
+static int zip_has_ext(const char *name, const char *ext)
+{
+  size_t nl = strlen(name), el = strlen(ext);
+  return nl > el && strcasecmp(name + nl - el, ext) == 0;
+}
+static s32 load_rom_zip(FILE *rom_file, const char *zip_base)
+{
+  u8 *data;
+  long file_len;
+  u32 eocd, cd_off, entries, i;
+  s32 best = -1, best_score = -1;
+  u32 best_local = 0, best_comp = 0, best_uncomp = 0, best_method = 0;
+  char best_name[256] = "";
+  const u32 cap = 1024 * 512 * 5;
+
+  fseek(rom_file, 0, SEEK_END);
+  file_len = ftell(rom_file);
+  if(file_len < 22)
+    return -1;
+  data = malloc(file_len);
+  if(!data)
+    return -1;
+  fseek(rom_file, 0, SEEK_SET);
+  if(fread(data, 1, file_len, rom_file) != (size_t)file_len)
+  {
+    free(data);
+    return -1;
+  }
+  /* find End Of Central Directory */
+  eocd = 0;
+  {
+    long start = file_len > 65557 ? file_len - 65557 : 0;
+    long j;
+    for(j = file_len - 22; j >= start; j--)
+    {
+      if(zip_read32(data + j) == 0x06054b50)
+      {
+        eocd = (u32)j;
+        break;
+      }
+    }
+    if(j < start)
+    {
+      free(data);
+      return -1;
+    }
+  }
+  entries = zip_read16(data + eocd + 10);
+  cd_off = zip_read32(data + eocd + 16);
+  for(i = 0; i < entries && cd_off + 46 <= (u32)file_len; i++)
+  {
+    const u8 *cd = data + cd_off;
+    u32 method, comp, uncomp, name_len, extra_len, comment_len, local_off;
+    char name[256];
+    const char *base;
+    int score;
+    if(zip_read32(cd) != 0x02014b50)
+      break;
+    method = zip_read16(cd + 10);
+    comp = zip_read32(cd + 20);
+    uncomp = zip_read32(cd + 24);
+    name_len = zip_read16(cd + 28);
+    extra_len = zip_read16(cd + 30);
+    comment_len = zip_read16(cd + 32);
+    local_off = zip_read32(cd + 42);
+    if(name_len >= sizeof(name))
+      name_len = sizeof(name) - 1;
+    memcpy(name, cd + 46, name_len);
+    name[name_len] = 0;
+    cd_off += 46 + zip_read16(cd + 28) + extra_len + comment_len;
+
+    if(!(zip_has_ext(name, ".pce") || zip_has_ext(name, ".sgx")))
+      continue;
+    if(method != 0 && method != 8)
+      continue;
+    if(uncomp == 0 || uncomp > cap)
+      continue;
+    base = strrchr(name, '/');
+    base = base ? base + 1 : name;
+    score = 0;
+    if(zip_base && zip_base[0])
+    {
+      /* basename match ignoring extension, e.g. game.zip -> game.pce */
+      size_t bl = strlen(zip_base);
+      if(strncasecmp(base, zip_base, bl) == 0 && base[bl] == '.')
+        score += 10;
+    }
+    if(zip_has_ext(name, ".sgx"))
+      score += 1;
+    if(score > best_score)
+    {
+      best_score = score;
+      best = (s32)i;
+      best_local = local_off;
+      best_comp = comp;
+      best_uncomp = uncomp;
+      best_method = method;
+      strncpy(best_name, name, sizeof(best_name) - 1);
+    }
+  }
+  if(best < 0)
+  {
+    printf("ZIP: no .pce/.sgx entry found\n");
+    free(data);
+    return -1;
+  }
+  /* local header: skip name/extra to reach data */
+  if(best_local + 30 > (u32)file_len ||
+     zip_read32(data + best_local) != 0x04034b50)
+  {
+    free(data);
+    return -1;
+  }
+  {
+    u32 data_off = best_local + 30 +
+      zip_read16(data + best_local + 26) +
+      zip_read16(data + best_local + 28);
+    s32 result = -1;
+    printf("Loading ZIP ROM entry %s (%u bytes, method %u)\n",
+     best_name, best_uncomp, best_method);
+    if(zip_has_ext(best_name, ".sgx"))
+      config.sgx_mode = 1;
+    if(data_off + best_comp <= (u32)file_len)
+    {
+      if(best_method == 0)
+      {
+        memcpy(memory.hucard_rom, data + data_off, best_uncomp);
+        result = (s32)best_uncomp;
+      }
+      else
+      {
+        z_stream zs;
+        memset(&zs, 0, sizeof(zs));
+        zs.next_in = data + data_off;
+        zs.avail_in = best_comp;
+        zs.next_out = memory.hucard_rom;
+        zs.avail_out = cap;
+        if(inflateInit2(&zs, -15) == Z_OK)
+        {
+          int zr = inflate(&zs, Z_FINISH);
+          if(zr == Z_STREAM_END || zr == Z_OK || zr == Z_BUF_ERROR)
+            result = (s32)zs.total_out;
+          inflateEnd(&zs);
+        }
+      }
+    }
+    free(data);
+    return result;
+  }
+}
+
 s32 load_rom(char *path)
 {
   FILE *rom_file = fopen(path, "rb");
+  if(rom_file == NULL)
+  {
+    return -1;
+  }
   char *name_ptr, *dot_ptr;
   u32 file_size;
   u32 header_size;
   u32 rom_size;
   u32 bz2_compressed = 0;
+  u32 zip_compressed = 0;
+  char zip_base[MAX_PATH] = "";
   char path_name[MAX_PATH];
   struct stat sb;
   #ifdef CRC_CHECK
-  u32 crc32, result;
+  u32 crc32 = 0, result = -1;
   #endif
   u8 i;
 
@@ -1399,6 +1567,7 @@ s32 load_rom(char *path)
         if (rom_file) fclose(rom_file);
         return -1;
 	  }
+      if (rom_file) { fclose(rom_file); rom_file = NULL; }
       config.cd_loaded = 1;
     }
 
@@ -1406,8 +1575,13 @@ s32 load_rom(char *path)
       config.sgx_mode = 1;
       
     #ifdef CRC_CHECK
+    /* Cue path closes rom_file after parsing (lazy-open build);
+       CRC table is HuCard-only, never fread(NULL). */
+    if(rom_file && !config.cd_loaded)
     result = Crc32_ComputeFile(rom_file, &crc32);
-    for (i=0;i<6;i++)
+    else
+    result = -1;
+    for (i=0;result==0 && i<6;i++)
     {
 		if (crc32 == sgx_table[i])
 		{
@@ -1416,7 +1590,7 @@ s32 load_rom(char *path)
 		}
 	}  
 	#ifdef IPU_SCALING
-    for (i=0;i<3;i++)
+    for (i=0;result==0 && i<3;i++)
     {
 		if (crc32 == pce_crop_table[i][0])
 		{
@@ -1435,6 +1609,21 @@ s32 load_rom(char *path)
         config.sgx_mode = 1;
 
       bz2_compressed = 1;
+    }
+
+    if(strcasecmp(dot_ptr, ".zip") == 0)
+    {
+      const char *bn = strrchr(path, DIR_SEPARATOR_CHAR);
+      size_t bl;
+      bn = bn ? bn + 1 : path;
+      bl = (size_t)(dot_ptr - bn);
+      if(bl >= sizeof(zip_base))
+        bl = sizeof(zip_base) - 1;
+      memcpy(zip_base, bn, bl);
+      zip_base[bl] = 0;
+      if(strstr(path, ".sgx.zip") || strstr(path, ".SGX.ZIP"))
+        config.sgx_mode = 1;
+      zip_compressed = 1;
     }
 
     *dot_ptr = 0;
@@ -1459,6 +1648,19 @@ s32 load_rom(char *path)
 
   if(!config.cd_loaded)
   {
+    if(zip_compressed)
+    {
+      s32 zip_size = load_rom_zip(rom_file, zip_base);
+      fclose(rom_file);
+      if(zip_size <= 0)
+        return -1;
+      file_size = (u32)zip_size;
+      header_size = file_size & 0x1FFF;
+      rom_size = file_size - header_size;
+      if(header_size != 0)
+        memmove(memory.hucard_rom, memory.hucard_rom + header_size, rom_size);
+    }
+    else
 #ifdef BZ_SUPPORT
     if(bz2_compressed)
     {
@@ -1533,7 +1735,9 @@ s32 load_rom(char *path)
   if(config.cd_loaded)
   {
     if(load_syscard() == -1)
+    {
       return -1;
+    }
   }
 
   // This detects swapped Legend of Hero Tonma ROMs, which have a

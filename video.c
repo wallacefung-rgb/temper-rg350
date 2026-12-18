@@ -735,10 +735,21 @@ void vce_control_write(u32 value)
       break;
 
     case 1:
+#ifdef IPU_SCALING
+      /* 7.16MHz mode is up to 352 pixels wide (e.g. Daimakaimura).
+         Give the IPU a full 352-wide framebuffer to downscale to the
+         panel instead of cropping 16 pixels off each side to fit
+         320.  Reducing the overdraw offset by the same 16 shifts
+         the picture right, so a 352-wide game starts at x=0 and a
+         narrower (320) game is centred with 16-pixel borders. */
+      vce.screen_width = 352;
+      vce.screen_overdraw_offset = 48;
+#else
       // This is cut off, but fits best into all target resolutions, so we're
       // going with it for now.
       vce.screen_width = 320;
       vce.screen_overdraw_offset = 64;
+#endif
       vce.scanline_cycles = 1365;
       break;
 

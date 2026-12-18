@@ -3,6 +3,13 @@
 SDL_mutex *audio_mutex;
 SDL_cond *audio_cv;
 
+/* Set by audio_exit() before pausing/closing the device. The callback
+   must never wait for samples once this is set: after quitting there
+   is no producer left, and a callback parked in SDL_CondWait holds
+   SDL's internal mixer lock, so SDL_PauseAudio()/SDL_CloseAudio()
+   would block forever (black screen on exit). */
+static volatile int audio_exiting = 0;
+
 void audio_callback(void *userdata, Uint8 *stream, int length)
 {
   u32 sample_length = length / 2;
@@ -15,11 +22,20 @@ void audio_callback(void *userdata, Uint8 *stream, int length)
 
   SDL_LockMutex(audio_mutex);
 
-  while(((audio.buffer_index - audio.buffer_base) %
-   AUDIO_BUFFER_SIZE) < length)
+  while(!audio_exiting &&
+   (((audio.buffer_index - audio.buffer_base) %
+   AUDIO_BUFFER_SIZE) < length))
   {
     // Pump remaining cycles if you can.
     SDL_CondWait(audio_cv, audio_mutex);
+  }
+
+  if(audio_exiting)
+  {
+    memset(stream, 0, length);
+    SDL_CondBroadcast(audio_cv);
+    SDL_UnlockMutex(audio_mutex);
+    return;
   }
 
   if(config.enable_sound)
@@ -96,26 +112,45 @@ void initialize_audio()
   };
 
   SDL_AudioSpec audio_settings;
+  /* Mutex/cond must exist before the device can invoke the callback. */
+  audio_exiting = 0;
+  audio_mutex = SDL_CreateMutex();
+  audio_cv = SDL_CreateCond();
   SDL_OpenAudio(&desired_spec, &audio_settings);
   SDL_PauseAudio(1);
 
   audio.output_frequency = audio_settings.freq;
-  audio_mutex = SDL_CreateMutex();
-  audio_cv = SDL_CreateCond();
 }
 
 void audio_exit()
 {
-  audio.buffer_index = AUDIO_BUFFER_SIZE - 1;
-  audio.buffer_base = 0;
+  /* Wake the callback first, while it may still be waiting for
+     samples that will never arrive. Only then pause/close: both
+     need SDL's mixer lock, which a waiting callback holds.
+     Destroy the cond/mutex last, after the device is closed and
+     no callback can touch them again. */
+  audio_exiting = 1;
+  if(audio_mutex && audio_cv)
+  {
+    SDL_LockMutex(audio_mutex);
+    audio.buffer_index = AUDIO_BUFFER_SIZE - 1;
+    audio.buffer_base = 0;
+    SDL_CondBroadcast(audio_cv);
+    SDL_UnlockMutex(audio_mutex);
+  }
   SDL_PauseAudio(1);
-  SDL_Delay(25);
-  SDL_CondSignal(audio_cv);
-  SDL_LockMutex(audio_mutex);
-  SDL_UnlockMutex(audio_mutex);
-  SDL_DestroyCond(audio_cv);
-  SDL_DestroyMutex(audio_mutex);
   SDL_CloseAudio();
+  if(audio_cv)
+  {
+    SDL_DestroyCond(audio_cv);
+    audio_cv = NULL;
+  }
+  if(audio_mutex)
+  {
+    SDL_DestroyMutex(audio_mutex);
+    audio_mutex = NULL;
+  }
+  audio.pause_state = 1;
 }
 
 // Do not do either of these two without first locking/unlocking audio
@@ -132,8 +167,9 @@ void audio_wait_callback()
    AUDIO_BUFFER_SIZE) > (audio.playback_buffer_size * 3 / 2)) &&
    (config.fast_forward == 0))
   {
-    while(((audio.buffer_index - audio.buffer_base) %
-     AUDIO_BUFFER_SIZE) > (audio.playback_buffer_size * 3 / 2))
+    while(!audio_exiting &&
+     (((audio.buffer_index - audio.buffer_base) %
+     AUDIO_BUFFER_SIZE) > (audio.playback_buffer_size * 3 / 2)))
     {
       SDL_CondWait(audio_cv, audio_mutex);
     }

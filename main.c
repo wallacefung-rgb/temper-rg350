@@ -1,4 +1,5 @@
 #include "common.h"
+#include <signal.h>
 
 u32 isrunning = 1;
 
@@ -628,7 +629,9 @@ savestate_extension_enum load_state(char *file_name, u8 *in_memory_state,
   if(file_read_mem_invalid(savestate_file))
   {
     printf("savestate %s does not exist\n", path);
+    status_message("No saved state %d", config.savestate_number);
     free(savestate_buffer);
+    audio_revert_pause_state(audio_pause_state);
     return SS_EXT_INVALID;
   }
 
@@ -757,9 +760,11 @@ savestate_extension_enum load_state(char *file_name, u8 *in_memory_state,
   return savestate_header.extensions;
 
  invalid:
-  file_read_mem_close(savestate_file);
+  if(savestate_file->_file)
+    file_read_mem_close(savestate_file);
 
   printf("An error occured while trying to load the savestate file.\n");
+  status_message("Invalid saved state %d", config.savestate_number);
   free(savestate_buffer);
   audio_revert_pause_state(audio_pause_state);
   return SS_EXT_INVALID;
@@ -1233,9 +1238,19 @@ s32 save_screenshot(u16 *snapshot)
   return 0;
 }
 
+static void quit_watchdog(int sig)
+{
+  (void)sig;
+  /* Last resort: BRAM/config are already saved by the time the
+     watchdog is armed, so never hang on a black screen. */
+  _exit(0);
+}
+
 void quit()
 {
   char bram_path[MAX_PATH];
+
+
   get_bram_path(bram_path);
   save_bram(bram_path);
 
@@ -1243,9 +1258,15 @@ void quit()
 
   save_directory_config_file("temper.cf2");
 
+  /* Bound the remaining cleanup: if audio/video teardown ever
+     deadlocks again, exit anyway and let the frontend redraw. */
+  signal(SIGALRM, quit_watchdog);
+  alarm(5);
+
   audio_exit();
   Kill_video();
   platform_quit();
+  alarm(0);
 }
 
 void status_message_raw(char *message)

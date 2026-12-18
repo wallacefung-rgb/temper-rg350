@@ -475,7 +475,7 @@ s32 load_file(char **wildcards, char *result, u16 *screen_bg)
   return return_value;
 }
 
-char *pce_ext[] = { ".pce", ".bz2", ".cue", ".sgx", NULL };
+char *pce_ext[] = { ".pce", ".bz2", ".cue", ".sgx", ".zip", ".ZIP", NULL };
 
 
 void modify_snapshot_bg(menu_state_struct *menu_state,
@@ -1914,7 +1914,10 @@ extern u32 game_width, game_height;
     }
   }
 
-  audio_revert_pause_state(audio_pause_state);
+  /* Do not unpause when quitting: with no producer left the audio
+     callback parks in SDL_CondWait and audio_exit() deadlocks. */
+  if(isrunning)
+    audio_revert_pause_state(audio_pause_state);
 
   if(netplay_can_send && netplay.active)
     send_netplay_unpause();

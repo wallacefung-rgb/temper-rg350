@@ -9,7 +9,7 @@ const u32 platform_control_count = MAX_CONTROLS;
 char *platform_control_names[MAX_CONTROLS] =
 {
   "Up         ", "Down       ", "Left       ", "Right      ",
-  "Button A   ", "Button B   ", "Button X   ", "Button Y   ",
+  "Button A   ", "Button B   ", "Button Y   ", "Button X   ",
   "L Shoulder ", "R Shoulder ", "Start      ", "Select     ",
   "L2         ", "R2         ", "L3         ", "R3         ",
 };

@@ -2,9 +2,10 @@
 # Gilead Kutnick - Exophase
 
 # Global definitions
-AS        = /opt/gcw0-toolchain/bin/mipsel-linux-as
-CC        = /opt/gcw0-toolchain/bin/mipsel-linux-gcc
-STRIP     = /opt/gcw0-toolchain/bin/mipsel-linux-strip --strip-all --remove-section=.comment  --remove-section=.note
+TOOLCHAIN ?= /opt/gcw0-toolchain
+AS        = $(TOOLCHAIN)/bin/mipsel-linux-as
+CC        = $(TOOLCHAIN)/bin/mipsel-linux-gcc
+STRIP     = $(TOOLCHAIN)/bin/mipsel-linux-strip --strip-all --remove-section=.comment  --remove-section=.note
 
 OBJS      = main.o cpu.o memory.o irq.o io.o video.o timer.o psg.o disasm.o    \
             screen.o event.o audio.o menu.o debug.o cd.o adpcm.o netplay.o     \
@@ -28,12 +29,13 @@ endif
 VPATH      += .. ../SDL ../linux ../tremor
 CFLAGS		+= -DGCW_BUILD -DIPU_SCALING -Ofast -fdata-sections -ffunction-sections -mframe-header-opt -mno-fp-exceptions -mno-check-zero-division -mips32r2 -fno-PIC -mplt -mno-shared -flto
 CFLAGS		+= -fno-math-errno
-INCLUDES   = 
+BZ2_PREFIX ?= /usr
+INCLUDES   = -I$(BZ2_PREFIX)/include
 
 ifeq ($(HUGE_PAGES), 0)
 LIBS		= -nodefaultlibs
 endif
-LIBS       += -lc -lgcc -lSDL -lasound -lz -lm -lbz2 -pthread -Wl,-O1,--sort-common,--as-needed,--gc-sections -flto -no-pie -s
+LIBS       += -L$(BZ2_PREFIX)/lib -lc -lgcc -lSDL -lasound -lz -lm -lbz2 -pthread -Wl,-O1,--sort-common,--as-needed,--gc-sections -flto -no-pie -s
 ifeq ($(HUGE_PAGES), 1)
 LIBS		+= -Wl,-zcommon-page-size=2097152 -Wl,-zmax-page-size=2097152 -lhugetlbfs
 endif
@@ -55,7 +57,7 @@ endif
 all:	$(OBJS)
 	$(CC) $(CFLAGS) $(OBJS) -o $(BIN) $(LIBS)
 ifeq ($(HUGE_PAGES), 1)
-	/opt/gcw0-toolchain/bin/hugeedit --text --data $(BIN)
+	$(TOOLCHAIN)/bin/hugeedit --text --data $(BIN)
 endif
 	
 clean:
