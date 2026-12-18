@@ -1,0 +1,53 @@
+name: Bug report
+description: Report a reproducible problem in this unofficial Temper fork
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Do not upload ROMs, CD images, System Card/BIOS images, saves, or personal configuration files.
+  - type: input
+    id: device
+    attributes:
+      label: Device and firmware
+      placeholder: RG350M, Adam firmware
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Release filename and MD5/SHA-256
+      placeholder: temper_rg350_1.25_zip.opk, f0b614f716166a75e20cbc9ddbd0f650
+    validations:
+      required: true
+  - type: dropdown
+    id: format
+    attributes:
+      label: Game format
+      options:
+        - HuCard .pce
+        - SuperGrafx .sgx
+        - ZIP HuCard
+        - CD .cue
+        - Other
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Exact reproduction steps
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected behaviour
+    validations:
+      required: true
+  - type: textarea
+    id: actual
+    attributes:
+      label: Actual behaviour
+    validations:
+      required: true

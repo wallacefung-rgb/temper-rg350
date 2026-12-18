@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Temper
+Comment=PC-Engine emulator
+Exec=temper %f
+Icon=icon
+Terminal=false
+Categories=emulators;
+X-OD-NeedsDownscaling=true
+X-OD-Filter=.pce,.sgx,.cue,.zip,.bz2

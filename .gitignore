@@ -12,3 +12,17 @@ SDL/temper
 *.bin
 *.cue
 *.sgx
+
+# Local release and runtime artefacts
+*.opk
+*.ipk
+*.zip
+*.7z
+*.log
+temper.cfg
+syscard*.pce
+syscard*.bin
+*.svs
+*.sav
+.bram/
+save_states/
