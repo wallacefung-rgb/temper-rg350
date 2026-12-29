@@ -2,7 +2,8 @@
 
 Unofficial Temper PC Engine emulator fork for RG350/RG350M (Adam
 firmware), with ZIP loading, multi-bin CUE fixes, IPU scaling mode
-selection and hardware-tested improvements.
+selection, 512-wide aspect correction, Sharp Stretch and
+hardware-tested improvements.
 
 ## Human–AI development declaration
 
@@ -37,12 +38,21 @@ not affiliated with the upstream authors.
 - Configure-pad X/Y labels match RG350 physical buttons.
 - `IPU mode` menu option replaces the ineffective `Scale screen`
   row: 0 = stretch, 1 = aspect fit (default), 2 = integer
-  pixel-to-pixel. The mode is applied through
-  `SDL_VIDEO_KMSDRM_SCALING_MODE`; changing it takes effect after
-  restarting Temper, and while a mode is set the firmware Power+A
-  scaling shortcut is overridden. Config version 5; older configs
+  pixel-to-pixel, 3 = sharp stretch. The mode is applied through
+  `SDL_VIDEO_KMSDRM_SCALING_MODE`; changing it takes effect
+  immediately, and while a mode is set the firmware Power+A
+  scaling shortcut is overridden. Config version 6; older configs
   load with aspect fit as the default. The legacy `scale_factor`
   setting is retained in the config format but disabled.
+- On a detected 640x480 panel (RG350M), aspect mode line-doubles
+  every 512-wide height (512x192/224/240) into a padded 640-wide
+  surface, so 512-wide screens keep the correct proportions
+  without the firmware scaler's pillarbox offset error cropping
+  the right side. Sharp Stretch integer-prescales before the IPU
+  stretches to fill 640x480 (256xY to 512x2Y, 352xY to 704x2Y,
+  512xY to 512x2Y) for a sharper full-screen picture. A 320x240
+  panel keeps native surfaces in every mode. Hardware-tested on
+  RG350M; not yet verified on a 320x240 unit.
 
 ## Install
 

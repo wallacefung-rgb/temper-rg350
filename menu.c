@@ -1599,12 +1599,12 @@ menu_struct *create_menu_options(menu_state_struct *menu_state,
   static char *yes_no_labels[] = { " no", "yes" };
   static char *ipu_mode_labels[] =
   {
-    "   stretch", "    aspect", "   integer"
+    "   stretch", "    aspect", "   integer", "sharp stretch"
   };
   static char *cd_card_labels[] = { "  v1", "  v2", "  v3", " acd", "gecd"  };
 
   add_menu_option(create_numeric_labeled(NULL, "IPU mode         ",
-   current_line_number, &(config.ipu_mode), 0, 2, ipu_mode_labels));
+   current_line_number, &(config.ipu_mode), 0, 3, ipu_mode_labels));
   add_menu_option(create_numeric_labeled(NULL, "Show fps                ",
    current_line_number, &(config.show_fps), 0, 1, yes_no_labels));
   add_menu_option(create_numeric_labeled(NULL, "Enable sound            ",

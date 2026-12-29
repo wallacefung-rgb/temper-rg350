@@ -66,6 +66,7 @@ config_struct config =
   0x7F000001,        // u32 netplay_ip;
   3,                 // u32 netplay_server_frame_latency;
   1,                 // u32 ipu_mode; default aspect fit
+  0,                 // u32 ipu_512_double; retained disabled
 };
 
 void synchronize()
