@@ -8,7 +8,16 @@
 SDL_Surface *screen = NULL;
 SDL_Surface *real_screen = NULL;
 SDL_Surface *menu_screen = NULL;
-u32 last_scale_factor;
+u32 last_scale_factor; /* legacy scale_factor, retained disabled */
+#ifdef IPU_SCALING
+static int last_ipu_mode = -1;
+static void apply_ipu_mode(void)
+{
+  const char *mode = (config.ipu_mode == 0) ? "0" :
+                     (config.ipu_mode == 2) ? "2" : "1";
+  setenv("SDL_VIDEO_KMSDRM_SCALING_MODE", mode, 1);
+}
+#endif
 u8 *real_screen_pixels;
 
 #ifdef IPU_SCALING
@@ -81,11 +90,13 @@ void update_screen()
 void set_screen_resolution(u32 width, u32 height, u32 game)
 {
 #ifdef IPU_SCALING
+	apply_ipu_mode();
 	if (game == 1)
 	{
 		if (screen != NULL)
 		{
-			if (width == screen->w && height == screen->h) return;
+			if (width == screen->w && height == screen->h &&
+			    last_ipu_mode == (int)config.ipu_mode) return;
 		}
 		game_width = width;
 		game_height = height;
@@ -181,6 +192,9 @@ void set_screen_resolution(u32 width, u32 height, u32 game)
 		blit_screen(old_pixels);
 		free(old_pixels);
 	}
+#endif
+#ifdef IPU_SCALING
+    last_ipu_mode = (int)config.ipu_mode;
 #endif
     last_scale_factor = config.scale_factor;
   }

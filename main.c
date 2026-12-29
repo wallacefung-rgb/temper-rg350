@@ -925,6 +925,11 @@ savestate_extension_enum load_state_snapshot(char *file_name, u16 *buffer,
     file_##type##_variable(config_file, config.netplay_ip);                   \
     file_##type##_variable(config_file, config.netplay_server_frame_latency); \
   }                                                                           \
+                                                                              \
+  if(version_gate >= 5)                                                       \
+  {                                                                           \
+    file_##type##_variable(config_file, config.ipu_mode);                     \
+  }                                                                           \
 
 void save_config_file(char *file_name)
 {
@@ -1062,6 +1067,7 @@ s32 load_config_file(char *file_name)
   }
 
   // Others not allowed on the menu for now.
+  if(config.ipu_mode > 2) config.ipu_mode = 1;
   config.audio_output_frequency = 44100;
   file_read_close(config_file);
 

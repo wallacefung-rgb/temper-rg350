@@ -65,6 +65,7 @@ config_struct config =
   12345,             // u32 netplay_port;
   0x7F000001,        // u32 netplay_ip;
   3,                 // u32 netplay_server_frame_latency;
+  1,                 // u32 ipu_mode; default aspect fit
 };
 
 void synchronize()
@@ -88,8 +89,19 @@ void synchronize()
   get_ticks_us(&last_ticks);
 }
 
+static char *saved_ipu_scaling_mode = NULL;
+static int saved_ipu_scaling_mode_set = 0;
+
 void platform_initialize()
 {
+#ifdef IPU_SCALING
+  const char *old_mode = getenv("SDL_VIDEO_KMSDRM_SCALING_MODE");
+  saved_ipu_scaling_mode_set = (old_mode != NULL);
+  saved_ipu_scaling_mode = old_mode ? strdup(old_mode) : NULL;
+  /* Default aspect fit before SDL_Init; config is loaded later and
+     set_screen_resolution() reapplies the saved choice. */
+  setenv("SDL_VIDEO_KMSDRM_SCALING_MODE", "1", 1);
+#endif
   SDL_Init(SDL_INIT);
   SDL_ShowCursor(0);
 }
@@ -100,6 +112,14 @@ void platform_quit()
   show_profile_stats();
 #endif
   SDL_Quit();
+#ifdef IPU_SCALING
+  if(saved_ipu_scaling_mode_set && saved_ipu_scaling_mode)
+    setenv("SDL_VIDEO_KMSDRM_SCALING_MODE", saved_ipu_scaling_mode, 1);
+  else
+    unsetenv("SDL_VIDEO_KMSDRM_SCALING_MODE");
+  free(saved_ipu_scaling_mode);
+  saved_ipu_scaling_mode = NULL;
+#endif
 }
 
 void set_gamma(u32 gamma)

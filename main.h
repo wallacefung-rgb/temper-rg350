@@ -2,7 +2,7 @@
 #define MAIN_H
 
 #define TEMPER_SAVESTATE_VERSION 3
-#define TEMPER_CONFIG_VERSION    4
+#define TEMPER_CONFIG_VERSION    5
 #define TEMPER_CONFIG2_VERSION   1
 
 typedef enum
@@ -55,6 +55,7 @@ typedef struct
   u32 netplay_port;
   u32 netplay_ip;
   u32 netplay_server_frame_latency;
+  u32 ipu_mode; /* 0=stretch, 1=aspect fit, 2=integer; RG350 IPU */
 
   // This will save the last directory you loaded a ROM from,
   // in a separate config file.
